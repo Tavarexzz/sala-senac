@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sala de estudos – Protótipo 1</title>
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.6.0/dist/aframe.min.js"></script>
+<style>
+  #hint {
+    position: fixed; left: 12px; bottom: 12px; z-index: 10;
+    font: 13px/1.4 system-ui, sans-serif; color: #fff;
+    background: rgba(0,0,0,.55); padding: 8px 12px; border-radius: 6px;
+    pointer-events: none;
+  }
+</style>
+
+<script>
+/* ============================================================
+   CONFIGURAÇÃO — altere aqui as medidas (1 unidade = 1 metro)
+   ============================================================ */
+const CONFIG = {
+  room: { width: 2.5, length: 3.5, height: 2.7 }, // X, Z, Y
+  surfaceColor: '#f2f2f2',                         // branco levemente suavizado
+  player: {
+    eyeHeight: 1.6,   // altura dos olhos no computador (em VR vale a altura real)
+    radius: 0.25,     // distância mínima da cabeça até as paredes
+    speed: 1.5,       // m/s
+    snapAngle: 30,    // graus por giro no analógico direito (VR)
+    deadzone: 0.2
+  }
+};
+
+/* ============================================================
+   SALA — monta piso, teto e 4 paredes a partir do CONFIG
+   Todas as faces apontam para dentro da sala.
+   ============================================================ */
+AFRAME.registerComponent('room', {
+  init() {
+    const { width: W, length: L, height: H } = CONFIG.room;
+    const faces = [
+      // [largura, altura, posição,          rotação]
+      [W, L, [0, 0, 0],        [-90, 0, 0]],   // piso
+      [W, L, [0, H, 0],        [90, 0, 0]],    // teto
+      [W, H, [0, H/2, -L/2],   [0, 0, 0]],     // parede norte
+      [W, H, [0, H/2,  L/2],   [0, 180, 0]],   // parede sul
+      [L, H, [-W/2, H/2, 0],   [0, 90, 0]],    // parede oeste
+      [L, H, [ W/2, H/2, 0],   [0, -90, 0]]    // parede leste
+    ];
+    for (const [w, h, p, r] of faces) {
+      const plane = document.createElement('a-plane');
+      plane.setAttribute('width', w);
+      plane.setAttribute('height', h);
+      plane.setAttribute('position', p.join(' '));
+      plane.setAttribute('rotation', r.join(' '));
+      plane.setAttribute('material', `color: ${CONFIG.surfaceColor}; roughness: 1; metalness: 0`);
+      this.el.appendChild(plane);
+    }
+  }
+});
+
+/* ============================================================
+   MOVIMENTO + COLISÃO
+   - Teclado (WASD / setas) e analógicos dos controles (VR)
+   - Funciona em qualquer headset (gamepad padrão "xr-standard")
+   - Colisão baseada na posição REAL da cabeça, então andar
+     fisicamente também respeita as paredes virtuais.
+   ============================================================ */
+AFRAME.registerComponent('locomotion', {
+  init() {
+    this.keys = {};
+    this.head = document.getElementById('head').object3D;
+    this.dir = new THREE.Vector3();
+    this.p = new THREE.Vector3();
+    this.p2 = new THREE.Vector3();
+    this.snapReady = true;
+    addEventListener('keydown', e => { this.keys[e.code] = true; });
+    addEventListener('keyup',   e => { this.keys[e.code] = false; });
+    addEventListener('blur',    () => { this.keys = {}; });
+  },
+
+  tick(time, delta) {
+    const dt = Math.min(delta, 100) / 1000;
+    const rig = this.el.object3D;
+    const k = this.keys, P = CONFIG.player;
+    let mx = 0, mz = 0; // mx: direita, mz: frente
+
+    if (k.KeyW || k.ArrowUp)    mz += 1;
+    if (k.KeyS || k.ArrowDown)  mz -= 1;
+    if (k.KeyD || k.ArrowRight) mx += 1;
+    if (k.KeyA || k.ArrowLeft)  mx -= 1;
+    const len = Math.hypot(mx, mz);
+    if (len > 1) { mx /= len; mz /= len; }
+
+    // Controles VR (analógico esquerdo: mover / direito: giro em passos)
+    const renderer = this.el.sceneEl.renderer;
+    if (renderer.xr.isPresenting) {
+      const session = renderer.xr.getSession();
+      for (const src of (session ? session.inputSources : [])) {
+        const a = src.gamepad && src.gamepad.axes;
+        if (!a) continue;
+        const x = a[2] || 0, y = a[3] || 0;
+        if (src.handedness === 'left') {
+          if (Math.abs(x) > P.deadzone) mx += x;
+          if (Math.abs(y) > P.deadzone) mz -= y;
+        } else if (src.handedness === 'right') {
+          if (Math.abs(x) < 0.3) this.snapReady = true;
+          else if (this.snapReady) {
+            this.snapReady = false;
+            this.snapTurn(x > 0 ? -P.snapAngle : P.snapAngle);
+          }
+        }
+      }
+    }
+
+    // Direção da cabeça projetada no plano horizontal
+    if (mx || mz) {
+      this.head.getWorldDirection(this.dir);
+      let fx = -this.dir.x, fz = -this.dir.z;
+      const fl = Math.hypot(fx, fz) || 1;
+      fx /= fl; fz /= fl;
+      const step = P.speed * dt;
+      rig.position.x += (fx * mz + (-fz) * mx) * step;
+      rig.position.z += (fz * mz + ( fx) * mx) * step;
+    }
+
+    this.collide();
+  },
+
+  // Gira o rig em torno da cabeça (a pessoa não "escorrega" ao girar)
+  snapTurn(deg) {
+    const rig = this.el.object3D;
+    rig.updateMatrixWorld(true);
+    this.head.getWorldPosition(this.p);
+    rig.rotation.y += THREE.MathUtils.degToRad(deg);
+    rig.updateMatrixWorld(true);
+    this.head.getWorldPosition(this.p2);
+    rig.position.x += this.p.x - this.p2.x;
+    rig.position.z += this.p.z - this.p2.z;
+  },
+
+  // Mantém a cabeça dentro da sala, afastada das paredes
+  collide() {
+    const rig = this.el.object3D;
+    const hx = CONFIG.room.width  / 2 - CONFIG.player.radius;
+    const hz = CONFIG.room.length / 2 - CONFIG.player.radius;
+    rig.updateMatrixWorld(true);
+    this.head.getWorldPosition(this.p);
+    const cx = THREE.MathUtils.clamp(this.p.x, -hx, hx);
+    const cz = THREE.MathUtils.clamp(this.p.z, -hz, hz);
+    rig.position.x += cx - this.p.x;
+    rig.position.z += cz - this.p.z;
+  }
+});
+
+/* Esconde a dica ao entrar em VR */
+document.addEventListener('DOMContentLoaded', () => {
+  const scene = document.querySelector('a-scene');
+  const hint = document.getElementById('hint');
+  scene.addEventListener('enter-vr', () => hint.style.display = 'none');
+  scene.addEventListener('exit-vr',  () => hint.style.display = '');
+});
+</script>
+</head>
+
+<body>
+<div id="hint">Clique na cena para capturar o mouse · WASD: mover · Mouse: olhar · Esc: soltar o mouse</div>
+
+<a-scene
+  webxr="optionalFeatures: local-floor, bounded-floor"
+  renderer="antialias: true; powerPreference: high-performance; foveationLevel: 1"
+  background="color: #000"
+  device-orientation-permission-ui="enabled: false">
+
+  <!-- Sala (sem sombras e sem texturas, para manter leve) -->
+  <a-entity room></a-entity>
+
+  <!-- Iluminação: ambiente + duas luzes direcionais suaves
+       para diferenciar paredes, cantos e profundidade -->
+  <a-entity light="type: ambient; color: #ffffff; intensity: 0.75"></a-entity>
+  <a-entity light="type: directional; color: #ffffff; intensity: 0.45" position="1.5 2 1"></a-entity>
+  <a-entity light="type: directional; color: #ffffff; intensity: 0.30" position="-1 1.5 -2"></a-entity>
+
+  <!-- Jogador: rig (corpo) + câmera (cabeça). Início no centro da sala. -->
+  <a-entity id="rig" position="0 0 0" locomotion>
+    <a-entity id="head" camera look-controls="pointerLockEnabled: true"
+              position="0 1.6 0"></a-entity>
+  </a-entity>
+</a-scene>
+
+<script>
+  // Aplica a altura dos olhos do CONFIG (usada apenas fora do VR)
+  document.getElementById('head').setAttribute('position', `0 ${CONFIG.player.eyeHeight} 0`);
+</script>
+</body>
+</html>
