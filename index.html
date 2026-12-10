@@ -1,0 +1,1304 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Senac — Salas de Estudo 01 a 04 — 3D / VR</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <!-- A-Frame (inclui Three.js e suporte a WebXR) -->
+  <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+    #overlay {
+      position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+      background: rgba(20, 30, 28, 0.55); cursor: pointer;
+    }
+    #overlay .card {
+      background: #fff; color: #1d2a27; border-radius: 14px; padding: 26px 30px; max-width: 430px;
+      box-shadow: 0 10px 40px rgba(0,0,0,.35); text-align: center;
+    }
+    #overlay h1 { margin: 0 0 6px; font-size: 22px; }
+    #overlay .faixa { height: 6px; border-radius: 3px; margin: 10px auto 16px; width: 120px;
+      background: repeating-linear-gradient(90deg, #f28a26 0 10px, #d9772f 10px 20px); }
+    #overlay ul { text-align: left; padding-left: 18px; margin: 10px 0 18px; line-height: 1.6; font-size: 14px; }
+    #overlay kbd { background: #eef1f0; border: 1px solid #cfd6d3; border-radius: 4px; padding: 0 5px; font-size: 12px; }
+    #overlay button {
+      border: 0; border-radius: 8px; padding: 10px 18px; font-size: 15px; cursor: pointer; margin: 4px;
+      background: #f28a26; color: #fff; font-weight: 600;
+    }
+    #overlay button.sec { background: #2f5d54; }
+    #joy { position: fixed; left: 24px; bottom: 48px; width: 120px; height: 120px; border-radius: 50%;
+      background: rgba(255,255,255,.18); border: 2px solid rgba(255,255,255,.45); z-index: 6;
+      display: none; touch-action: none; }
+    #joy .pino { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%;
+      background: rgba(242,138,38,.85); }
+    #hud {
+      position: fixed; left: 12px; bottom: 12px; z-index: 5; color: #fff; font-size: 12px;
+      background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 6px; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+
+<!-- Tela inicial / instruções -->
+<div id="overlay">
+  <div class="card">
+    <h1>Salas de Estudo 01 a 04</h1>
+    <div class="faixa"></div>
+    <ul>
+      <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> ou setas para andar (<kbd>Shift</kbd> = mais rápido)</li>
+      <li>Mouse para olhar ao redor</li>
+      <li><b>Joystick</b> (Xbox/PlayStation): analógico esquerdo anda, direito olha, <b>A/✕</b> abre a porta, <b>L3/gatilho</b> corre</li>
+      <li>No celular/tablet: joystick na tela para andar, arraste para olhar</li>
+      <li><kbd>E</kbd> abre/fecha a porta de vidro mais próxima</li>
+      <li><kbd>Esc</kbd> solta o mouse</li>
+      <li>No VR: analógico esquerdo anda, direito gira, botão <b>A</b> abre a porta mais próxima</li>
+    </ul>
+    <button id="btnEntrar">Clique para entrar</button>
+    <button id="btnVR" class="sec" style="display:none">Entrar em VR</button>
+  </div>
+</div>
+<div id="hud">WASD/joystick andar · Mouse olhar · E porta mais próxima · Esc soltar mouse</div>
+<div id="joy"><div class="pino"></div></div>
+
+<script>
+/* =====================================================================
+   0) CONFIGURAÇÃO — ajuste aqui as medidas reais (em metros)
+   Sistema de coordenadas:
+     x = largura (esquerda − / direita +, para quem está no corredor olhando as portas)
+     y = altura (0 = piso)
+     z = profundidade (frente/corredor = +, fundo = −)
+     A origem (0,0,0) é o centro do piso da Sala 02.
+     A Sala 01 fica à esquerda (x negativo) e divide com a Sala 02 o vidro fosco em x = −largura/2.
+   ===================================================================== */
+const CONFIG = {
+  // ---------------- SALA 02 (sala original — valores preservados) ----------------
+  sala: {
+    largura: 2.40,        // distância entre os dois vidros foscos laterais
+    profundidade: 3.20,   // da frente de vidro até a parede da janela (vale para as duas salas)
+    altura: 2.60          // piso até o teto (vale para as duas salas)
+  },
+  janela: {               // janela com persiana na parede do fundo
+    xMin: -1.00, xMax: 1.00,
+    yMin: 1.00,  yMax: 1.80
+  },
+  porta: {                // porta de vidro na frente (lado direito, visto de fora)
+    xInicio: 0.05,        // borda do lado do puxador
+    xFim: 1.15,           // borda da dobradiça
+    alturaTopo: 2.15,     // altura da travessa de alumínio acima da porta
+    anguloAberta: 80      // graus (abre para fora)
+  },
+  faixa: { y: 1.00, altura: 0.14 },           // faixa laranja adesivada no vidro (as duas salas)
+  placa: { texto: 'Sala de Estudo 02', x: -0.35, y: 1.95, largura: 0.52, altura: 0.16 },
+  mesa: { x: 0.00, z: -0.15, raio: 0.45, altura: 0.75 },
+  // Cadeiras: posição (x,z) e "giro" = desvio em graus para não ficar simétrico demais.
+  cadeiras: [
+    { x:  0.05, z:  0.52, giro:   4 },   // a mais próxima da entrada
+    { x: -0.66, z:  0.05, giro:  -8 },   // esquerda
+    { x: -0.42, z: -0.80, giro:   6 },   // fundo esquerda
+    { x:  0.48, z: -0.78, giro:  -5 },   // fundo direita
+    { x:  0.70, z: -0.02, giro:  10 }    // direita
+  ],
+  lixeira: { x: -1.04, z: 1.44 },        // canto da frente, junto ao vidro
+
+  // ---------------- SALA 01 (à esquerda da Sala 02) ----------------
+  // Posições abaixo são RELATIVAS AO CENTRO da Sala 01 (x) — fica fácil mover/ajustar.
+  sala01: {
+    largura: 2.40,                                        // da parede branca até o vidro fosco compartilhado
+    janela: { xMin: 0.80, xMax: 1.12, yMin: 1.05, yMax: 1.90 }, // janela vertical estreita, junto ao vidro
+    porta: { xInicio: 0.05, xFim: 1.15, alturaTopo: 2.15, anguloAberta: 80 },
+    placa: { texto: 'Sala de Estudo 01', x: -0.35, y: 1.95, largura: 0.52, altura: 0.16 },
+    mesa: {               // mesa retangular encostada na parede esquerda, mais ao fundo
+      afastamentoParede: 0.02, comprimento: 1.20, profundidade: 0.60, altura: 0.75, z: -0.55
+    },
+    gaveteiro: { largura: 0.42 },                         // fica embaixo da mesa, junto à parede
+    monitor:   { x: -0.62, z: -0.40 },                    // tela virada para o fundo (cadeira de escritório)
+    teclado:   { x: -0.58, z: -0.66 },
+    mousepad:  { x: -0.20, z: -0.66 },
+    cadeiraSimples:    { x: -0.45, z:  0.10, giro: 4 },   // lado da entrada, virada para a mesa
+    cadeiraEscritorio: { x: -0.55, z: -1.20, giro: -3 },  // atrás da mesa, virada para o monitor
+    lixeira:   { x: -1.00, z: 1.38 },                     // canto esquerdo da entrada
+    luminarias: [0.55, -0.55]                             // posições z das luminárias (no sentido x)
+  },
+
+  // ---------------- SALAS 03 e 04 (cópias da Sala 02, à direita) ----------------
+  // Mesmas medidas, materiais, porta, janela e luminária da Sala 02.
+  // Cada uma entra à direita da anterior; o vidro fosco entre elas é compartilhado.
+  salasCopia: [
+    { placa: 'Sala de Estudo 03' },
+    { placa: 'Sala de Estudo 04' }
+  ],
+  copiaMobilia: {
+    mesa: { z: -0.15 },            // posição z da mesa redonda (x = centro da sala)
+    distanciaCadeiras: 0.66,       // do centro da mesa ao centro de cada cadeira
+    anguloInicial: 45              // 4 cadeiras a cada 90°, começando em 45° (nenhuma bloqueia a porta)
+  },
+
+  jogador: {
+    x: 0.35, z: 1.15,     // posição inicial (dentro da Sala 02, perto da entrada)
+    alturaOlhos: 1.60,
+    raio: 0.22,           // "corpo" para colisão
+    velocidade: 1.4,      // m/s
+    giroVR: 30            // graus por toque no analógico direito
+  },
+  externo: {
+    mostrar: true,        // corredor + espaço coletivo
+    comprimentoCorredor: 12.0, // profundidade total do piso/teto em frente às salas (corredor + espaço coletivo)
+    alemDaUltimaSala: 4.0      // quanto o ambiente continua à direita da Sala 04 (pela abertura lateral)
+  },
+  // ---------------- ÁREA EXTERNA (corredor + espaço coletivo) ----------------
+  // z medido a partir da fachada das salas (0 = linha dos vidros, positivo = para o corredor)
+  corredor: {
+    largura: 2.80,                     // da fachada até a linha dos pilares
+    // ponta esquerda: parede branca perpendicular à fachada (ao lado da Sala 01)
+    paredeEsquerda: { comprimento: 3.40 },               // até onde ela avança para o corredor
+    retornoEsquerdo: { largura: 0.90, profundidade: 0.60 }, // trecho de parede/pilar largo no canto (foto)
+    // ponta direita: parede branca com abertura lateral para o ambiente principal
+    paredeDireita: { comprimento: 1.60 },                // trecho de parede antes da abertura
+    armario: { x: 0.40, largura: 1.20, altura: 0.75, profundidade: 0.45 }, // armário de madeira visto pela abertura
+    // pilares retangulares brancos (posição x de cada um)
+    pilares: { xs: [0.40, 3.60], largura: 0.45, profundidade: 0.60 },
+    pilarComExtintor: 1,               // índice do pilar com extintor
+    luminarias: { z: 1.40, comprimento: 1.25 },          // fileira ao longo do corredor (uma por sala)
+    espacoColetivo: { fileiras: 3, espacamento: 2.40 }   // luminárias do espaço coletivo (área livre)
+  },
+  // Vidro fosco com desfoque real (computador). Nos óculos/celular usa versão leve, translúcida.
+  vidroDesfocado: true,
+  luz: {                  // intensidades (multiplicadas por π internamente)
+    hemisferica: 0.70, ambiente: 0.10, direcional: 0.25,
+    luminaria: 2.2,       // luz pontual de cada sala
+    janela: 0.8
+  },
+  cores: {
+    vidroFosco: '#b9d9cc', vidroClaro: '#7fb7a6', aluminio: '#b8bdc0',
+    parede: '#eeede9', teto: '#f3f3f1', mesa: '#f2f2ef',
+    cadeira: '#f08a22', pesCadeira: '#9a9fa3', metal: '#cfd3d6', granitoPeitoril: '#cbc6bd'
+  }
+};
+
+const THREE = AFRAME.THREE;
+const GRAU = Math.PI / 180;
+
+// Medidas derivadas usadas em vários blocos
+const GEO = (() => {
+  let g;
+  const W = CONFIG.sala.largura, D = CONFIG.sala.profundidade;
+  const L1 = CONFIG.sala01.largura;
+  g = {
+    W, D, H: CONFIG.sala.altura, zF: D / 2, zT: -D / 2,
+    cx01: -W / 2 - L1 / 2,          // centro da Sala 01
+    xParedeEsq: -W / 2 - L1,        // parede branca esquerda da Sala 01 (= parede do salão)
+    // centro de cada sala cópia (03, 04, ...) e o último vidro fosco à direita
+    cxCopias: CONFIG.salasCopia.map((_, i) => W * (i + 1)),
+    xUltimoVidro: W / 2 + CONFIG.salasCopia.length * W
+  };
+  g.xMaxGeral = CONFIG.externo.mostrar ? g.xUltimoVidro + CONFIG.externo.alemDaUltimaSala : g.xUltimoVidro + 0.1;
+  return g;
+})();
+
+/* =====================================================================
+   1) UTILIDADES: geometria, texturas e colisão
+   ===================================================================== */
+function malha(pai, geo, mat, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  pai.add(m);
+  return m;
+}
+function caixa(pai, w, h, d, mat, x, y, z) {
+  return malha(pai, new THREE.BoxGeometry(w, h, d), mat, x, y, z);
+}
+// Caixa definida pelos limites — mais fácil de ajustar com medidas reais
+function caixaLim(pai, x0, x1, y0, y1, z0, z1, mat) {
+  return caixa(pai, x1 - x0, y1 - y0, z1 - z0, mat, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+}
+function plano(pai, w, h, mat, x, y, z, rx = 0, ry = 0) {
+  const m = malha(pai, new THREE.PlaneGeometry(w, h), mat, x, y, z);
+  m.rotation.set(rx, ry, 0);
+  return m;
+}
+function cilindro(pai, r, h, mat, x, y, z, seg = 16) {
+  return malha(pai, new THREE.CylinderGeometry(r, r, h, seg), mat, x, y, z);
+}
+// Tubo fino entre dois pontos (cabos)
+function tubo(pai, a, b, r, mat) {
+  const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b);
+  const comp = va.distanceTo(vb);
+  const m = malha(pai, new THREE.CylinderGeometry(r, r, comp, 6), mat, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vb.sub(va).normalize());
+  return m;
+}
+// Tampo retangular com cantos arredondados (topo em y = esp)
+function geoTampoArredondado(w, d, r, esp) {
+  const s = new THREE.Shape(), x = -w / 2, y = -d / 2;
+  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+  s.lineTo(x + w, y + d - r); s.quadraticCurveTo(x + w, y + d, x + w - r, y + d);
+  s.lineTo(x + r, y + d); s.quadraticCurveTo(x, y + d, x, y + d - r);
+  s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
+  const geo = new THREE.ExtrudeGeometry(s, { depth: esp, bevelEnabled: false, curveSegments: 6 });
+  geo.rotateX(-Math.PI / 2);
+  return geo;
+}
+
+// Gerador pseudoaleatório com semente (a textura fica igual a cada carregamento)
+function aleatorio(semente) {
+  let s = semente >>> 0;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+function novaTextura(w, h, desenhar, repetir) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  desenhar(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  if (repetir) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+// --- Piso de granito claro (a textura representa 2×2 placas de 0,60 m) ---
+function desenharGranito(g, w, h) {
+  const r = aleatorio(7), n = 2, t = w / n;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const v = 196 + Math.floor(r() * 14);
+    g.fillStyle = `rgb(${v + 3},${v + 1},${v - 4})`;
+    g.fillRect(i * t, j * t, t, t);
+  }
+  for (let k = 0; k < 60; k++) {                       // manchas suaves
+    const x = r() * w, y = r() * h, rad = 20 + r() * 60;
+    const c = r() < 0.5 ? '255,255,255' : '150,145,138';
+    const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+    gr.addColorStop(0, `rgba(${c},0.12)`); gr.addColorStop(1, `rgba(${c},0)`);
+    g.fillStyle = gr; g.fillRect(x - rad, y - rad, 2 * rad, 2 * rad);
+  }
+  const cores = ['40,40,42', '90,88,85', '130,126,120', '235,233,228', '175,160,140'];
+  for (let k = 0; k < 14000; k++) {                    // pintas do granito
+    const x = r() * w, y = r() * h;
+    const s = 0.6 + r() * (r() < 0.08 ? 3 : 1.4);
+    g.fillStyle = `rgba(${cores[Math.floor(r() * cores.length)]},${0.25 + r() * 0.5})`;
+    g.fillRect(x, y, s, s * (0.6 + r() * 0.8));
+  }
+  g.fillStyle = 'rgba(115,112,106,0.7)';               // rejunte
+  for (let i = 0; i <= n; i++) { g.fillRect(i * t - 1.5, 0, 3, h); g.fillRect(0, i * t - 1.5, w, 3); }
+}
+
+// --- Faixa laranja com cruzes contornadas (512×64 = 1,12 m × 0,14 m) ---
+function desenharFaixa(g, w, h) {
+  g.fillStyle = '#c9773a'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(255,226,196,0.85)'; g.lineWidth = 2;
+  const passo = w / 14, a = passo / 8;
+  const pts = [[-1,-3],[1,-3],[1,-1],[3,-1],[3,1],[1,1],[1,3],[-1,3],[-1,1],[-3,1],[-3,-1],[-1,-1]];
+  const cruz = (cx, cy) => {
+    g.beginPath();
+    pts.forEach(([x, y], i) => i ? g.lineTo(cx + x * a, cy + y * a) : g.moveTo(cx + x * a, cy + y * a));
+    g.closePath(); g.stroke();
+  };
+  for (let i = -1; i <= 14; i++) { cruz(i * passo, h * 0.25); cruz(i * passo + passo / 2, h * 0.75); }
+}
+
+// --- Placa "Sala de Estudo NN" ---
+function desenharPlaca(texto) {
+  return (g, w, h) => {
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d8262e';
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(w, 0); g.lineTo(w, h * 0.32);
+    g.quadraticCurveTo(w * 0.55, h * 0.04, 0, h * 0.22); g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(120,10,20,0.6)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(w * 0.55, 0); g.quadraticCurveTo(w * 0.8, h * 0.12, w, h * 0.05); g.stroke();
+    g.fillStyle = '#1f3f86';
+    g.font = 'bold 92px Arial, Helvetica, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(texto, w / 2, h * 0.64);
+  };
+}
+
+// --- Janela larga da Sala 02: claridade externa + persiana vertical branca ---
+function desenharJanela(g, w, h) {
+  const r = aleatorio(3);
+  const gr = g.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0, '#f7f9f9'); gr.addColorStop(1, '#e1e6e4');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  g.fillStyle = 'rgba(185,192,192,0.55)'; g.fillRect(0, h * 0.5, w * 0.72, h * 0.5);  // prédio em frente
+  g.fillStyle = 'rgba(215,220,220,0.8)';
+  for (let i = 0; i < 9; i++) g.fillRect(20 + i * 80, h * 0.58, 50, h * 0.14);
+  for (let k = 0; k < 40; k++) {                                                       // árvore à direita
+    const x = w * (0.78 + r() * 0.2), y = h * (0.05 + r() * 0.5), rad = 20 + r() * 40;
+    g.fillStyle = 'rgba(110,128,112,0.18)';
+    g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill();
+  }
+  desenharLaminas(g, w, h, 24);
+}
+// --- Janela estreita da Sala 01 (persiana vertical, ~4 lâminas) ---
+function desenharJanelaPequena(g, w, h) {
+  const gr = g.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0, '#f8fafa'); gr.addColorStop(1, '#e4e9e7');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+  g.fillStyle = 'rgba(190,196,196,0.5)'; g.fillRect(0, h * 0.55, w, h * 0.45);
+  desenharLaminas(g, w, h, 4);
+}
+function desenharLaminas(g, w, h, n) {
+  const lw = w / n;
+  for (let i = 0; i < n; i++) {
+    const x = i * lw;
+    const gg = g.createLinearGradient(x, 0, x + lw, 0);
+    gg.addColorStop(0, 'rgba(255,255,255,0.80)');
+    gg.addColorStop(0.5, 'rgba(250,250,248,0.68)');
+    gg.addColorStop(1, 'rgba(222,226,224,0.86)');
+    g.fillStyle = gg; g.fillRect(x + 1, 0, lw - 2, h);
+    g.fillStyle = 'rgba(165,170,170,0.55)'; g.fillRect(x + lw - 1.5, 0, 1.5, h);
+  }
+  g.fillStyle = 'rgba(200,204,204,0.9)'; g.fillRect(0, 0, w, 10);                      // trilho
+}
+// --- Painel metálico perfurado do gaveteiro ---
+function desenharPerfurado(g, w, h) {
+  g.fillStyle = '#a3a7ab'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#3e4246';
+  for (let y = 6; y < h; y += 10) for (let x = 6 + ((y / 10) % 2) * 5; x < w; x += 10) {
+    g.beginPath(); g.arc(x, y, 2.6, 0, Math.PI * 2); g.fill();
+  }
+}
+// --- Teclas do teclado (vista de cima) ---
+function desenharTeclado(g, w, h) {
+  g.fillStyle = '#141414'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#2a2a2a';
+  const linhas = 6, colunas = 22, mx = 6, my = 6;
+  const kw = (w - 2 * mx) / colunas, kh = (h - 2 * my) / linhas;
+  for (let j = 0; j < linhas; j++) for (let i = 0; i < colunas; i++) {
+    if (j === 5 && i > 4 && i < 11) continue;                 // espaço
+    g.fillRect(mx + i * kw + 1, my + j * kh + 1, kw - 2, kh - 2);
+  }
+  g.fillRect(mx + 5 * kw + 1, my + 5 * kh + 1, 6 * kw - 2, kh - 2);
+}
+
+// --- Materiais compartilhados (criados uma vez só = melhor desempenho) ---
+let _M = null;
+function materiais() {
+  if (_M) return _M;
+  const C = CONFIG.cores;
+  const std = (o) => new THREE.MeshStandardMaterial(o);
+  const tex = {
+    faixa: novaTextura(512, 64, desenharFaixa, true),
+    janela: novaTextura(1024, 410, desenharJanela, false),
+    janelaPequena: novaTextura(128, 340, desenharJanelaPequena, false),
+    perfurado: novaTextura(128, 256, desenharPerfurado, false),
+    teclado: novaTextura(512, 160, desenharTeclado, false)
+  };
+  // Vidro fosco: no computador usa transmissão com rugosidade (desfoque real das silhuetas);
+  // nos óculos autônomos e celulares usa uma versão translúcida leve (bem mais barata).
+  const dispositivoLeve = AFRAME.utils.device.isMobileVR() || AFRAME.utils.device.isMobile();
+  const vidroFosco = (CONFIG.vidroDesfocado && !dispositivoLeve)
+    ? new THREE.MeshPhysicalMaterial({ color: '#d3eae1', transmission: 0.9, roughness: 0.55, thickness: 0.02,
+                                       ior: 1.5, metalness: 0, side: THREE.DoubleSide })
+    : std({ color: C.vidroFosco, transparent: true, opacity: 0.84, roughness: 0.4,
+            side: THREE.DoubleSide, depthWrite: false });
+  _M = {
+    tex,
+    parede: std({ color: C.parede, roughness: 0.9 }),
+    teto: std({ color: C.teto, roughness: 0.95 }),
+    aluminio: std({ color: C.aluminio, roughness: 0.45, metalness: 0.25 }),
+    vidroFosco,
+    vidroClaro: std({ color: C.vidroClaro, transparent: true, opacity: 0.2, roughness: 0.1,
+                      side: THREE.DoubleSide, depthWrite: false }),
+    listraVidro: std({ color: '#ffffff', transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }),
+    peitoril: std({ color: C.granitoPeitoril, roughness: 0.4 }),
+    mesa: std({ color: C.mesa, roughness: 0.85 }),
+    cadeira: std({ color: C.cadeira, roughness: 0.55, side: THREE.DoubleSide }),
+    pes: std({ color: C.pesCadeira, roughness: 0.4, metalness: 0.3 }),
+    metal: std({ color: C.metal, roughness: 0.3, metalness: 0.2 }),
+    prata: std({ color: '#c4c8cc', roughness: 0.35, metalness: 0.4 }),
+    preto: std({ color: '#1b1b1b', roughness: 0.6 }),
+    tela: std({ color: '#0b0d10', roughness: 0.15, metalness: 0.1 }),
+    azul: std({ color: '#1f3fa6', roughness: 0.8 }),
+    rosa: std({ color: '#ff3d9a', roughness: 0.6 }),
+    branco: std({ color: '#ffffff', roughness: 0.9 }),
+    luz: new THREE.MeshBasicMaterial({ color: '#ffffff' }),
+    janela: new THREE.MeshBasicMaterial({ map: tex.janela }),
+    janelaPequena: new THREE.MeshBasicMaterial({ map: tex.janelaPequena }),
+    perfurado: std({ map: tex.perfurado, roughness: 0.5, metalness: 0.3 }),
+    teclado: std({ map: tex.teclado, roughness: 0.7 })
+  };
+  return _M;
+}
+// Material da faixa com repetição proporcional ao comprimento do trecho
+// xInicio = posição x (no mundo) onde o trecho começa: a estampa fica contínua entre as salas
+function materialFaixa(comprimento, xInicio = 0) {
+  const t = materiais().tex.faixa.clone();
+  t.needsUpdate = true;
+  t.repeat.set(comprimento / 1.12, 1);
+  t.offset.set(xInicio / 1.12, 0);
+  return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
+}
+function materialPlaca(texto) {
+  return new THREE.MeshStandardMaterial({ map: novaTextura(1024, 300, desenharPlaca(texto), false), roughness: 0.8 });
+}
+
+// --- Colisão (2D, vista de cima): caixas e círculos ---
+const COLISORES = [];
+function colisorCaixa(xMin, xMax, zMin, zMax) {
+  const c = { tipo: 'caixa', xMin, xMax, zMin, zMax, ativo: true };
+  COLISORES.push(c); return c;
+}
+function colisorCirculo(x, z, r) {
+  const c = { tipo: 'circulo', x, z, r, ativo: true };
+  COLISORES.push(c); return c;
+}
+function colide(x, z, r) {
+  for (const c of COLISORES) {
+    if (!c.ativo) continue;
+    if (c.tipo === 'caixa') {
+      const dx = x - Math.max(c.xMin, Math.min(x, c.xMax));
+      const dz = z - Math.max(c.zMin, Math.min(z, c.zMax));
+      if (dx * dx + dz * dz < r * r) return true;
+    } else {
+      const dx = x - c.x, dz = z - c.z, rr = r + c.r;
+      if (dx * dx + dz * dz < rr * rr) return true;
+    }
+  }
+  return false;
+}
+
+/* =====================================================================
+   2) FACHADA E PORTAS (mesmo modelo nas duas salas)
+   ===================================================================== */
+const PORTAS = [];
+function alternarPorta(p) {
+  p.aberta = !p.aberta;
+  p.colFechada.ativo = !p.aberta;
+  p.colAberta.ativo = p.aberta;
+}
+// Abre/fecha a porta mais próxima do jogador (até 3 m)
+const _pPorta = new THREE.Vector3();
+function alternarPortaProxima(objCamera) {
+  objCamera.getWorldPosition(_pPorta);
+  let melhor = null, dMin = 3;
+  for (const p of PORTAS) {
+    const d = Math.hypot(_pPorta.x - p.x, _pPorta.z - p.z);
+    if (d < dMin) { dMin = d; melhor = p; }
+  }
+  if (melhor) alternarPorta(melhor);
+}
+
+// Frente de vidro de uma sala: painel fixo, bandeira, travessa, faixa, placa e porta.
+// o = { cx (centro da sala), largura, porta, placa }
+function construirFachada(g, o) {
+  const M = materiais(), P = o.porta, F = CONFIG.faixa, pl = o.placa;
+  const H = GEO.H, zF = GEO.zF, cx = o.cx;
+  const xL = cx - o.largura / 2, xR = cx + o.largura / 2;
+  const xi = cx + P.xInicio, xf = cx + P.xFim;
+
+  caixaLim(g, xL + 0.03, xi - 0.008, 0.04, P.alturaTopo - 0.025, zF - 0.006, zF + 0.006, M.vidroClaro); // painel fixo
+  caixaLim(g, xL, xi, 0, 0.04, zF - 0.025, zF + 0.025, M.aluminio);                     // trilho inferior
+  caixaLim(g, xL, xR, P.alturaTopo - 0.025, P.alturaTopo + 0.025, zF - 0.03, zF + 0.03, M.aluminio); // travessa
+  caixaLim(g, xL, xR, P.alturaTopo + 0.025, H - 0.05, zF - 0.006, zF + 0.006, M.vidroClaro);   // bandeira
+  caixaLim(g, xL, xR, H - 0.05, H, zF - 0.03, zF + 0.03, M.aluminio);                   // perfil do teto
+  caixaLim(g, xf, xR, 0, P.alturaTopo, zF - 0.03, zF + 0.03, M.aluminio);               // batente da dobradiça
+  const compFixo = xi - (xL + 0.03);
+  plano(g, compFixo, F.altura, materialFaixa(compFixo, xL + 0.03), xL + 0.03 + compFixo / 2, F.y, zF + 0.008); // faixa
+  colisorCaixa(xL, xi, zF - 0.04, zF + 0.04);
+  colisorCaixa(xf, xR, zF - 0.04, zF + 0.04);
+
+  // Placa (frente com arte; verso branco visto de dentro)
+  plano(g, pl.largura, pl.altura, materialPlaca(pl.texto), cx + pl.x, pl.y, zF + 0.008);
+  plano(g, pl.largura, pl.altura, M.branco, cx + pl.x, pl.y, zF - 0.008, 0, Math.PI);
+
+  // Porta de vidro (gira na dobradiça em x = xf, abre para fora)
+  const L = P.xFim - P.xInicio;
+  const porta = new THREE.Group();
+  porta.position.set(xf, 0, zF);
+  caixaLim(porta, -L, -0.01, 0.01, P.alturaTopo - 0.03, -0.006, 0.006, M.vidroClaro);
+  plano(porta, L - 0.01, F.altura, materialFaixa(L - 0.01, xi + 0.005), -L / 2, F.y, 0.008);
+  caixa(porta, 0.12, 0.06, 0.035, M.metal, -0.08, P.alturaTopo - 0.07, 0);   // ferragem superior
+  caixa(porta, 0.12, 0.06, 0.035, M.metal, -0.08, 0.05, 0);                  // ferragem inferior
+  caixa(porta, 0.09, 0.12, 0.04, M.metal, -L + 0.05, F.y, 0);                // fechadura
+  caixa(porta, 0.012, 0.06, 0.006, M.rosa, -L + 0.06, F.y - 0.09, 0.025);    // chaveiro rosa
+  [-1, 1].forEach(s => {                                                     // puxador dos dois lados
+    cilindro(porta, 0.013, 0.45, M.metal, -L + 0.16, F.y + 0.22, s * 0.055, 12);
+    caixa(porta, 0.02, 0.02, 0.05, M.metal, -L + 0.16, F.y + 0.05, s * 0.03);
+    caixa(porta, 0.02, 0.02, 0.05, M.metal, -L + 0.16, F.y + 0.40, s * 0.03);
+  });
+  g.add(porta);
+
+  const a = P.anguloAberta * GRAU;
+  const obj = {
+    aberta: false, angulo: 0, anguloMax: a, grupo: porta,
+    x: (xi + xf) / 2, z: zF,
+    colFechada: colisorCaixa(xi, xf, zF - 0.04, zF + 0.04),
+    colAberta: colisorCaixa(xf - L * Math.cos(a) - 0.04, xf + 0.03, zF, zF + L * Math.sin(a) + 0.03)
+  };
+  obj.colAberta.ativo = false;
+  PORTAS.push(obj);
+  return obj;
+}
+
+// Anima todas as portas suavemente
+AFRAME.registerComponent('portas', {
+  tick(t, dt) {
+    const passo = Math.min(dt || 16, 100) / 1000 * 2.5;
+    for (const p of PORTAS) {
+      const alvo = p.aberta ? p.anguloMax : 0;
+      p.angulo += Math.max(-passo, Math.min(passo, alvo - p.angulo));
+      p.grupo.rotation.y = p.angulo;
+    }
+  }
+});
+
+/* =====================================================================
+   3) SALA 02 — ESTRUTURA (piso e teto contínuos das duas salas + salão)
+   ===================================================================== */
+AFRAME.registerComponent('sala-estrutura', {
+  init() {
+    const M = materiais();
+    const J = CONFIG.janela, E = CONFIG.externo;
+    const W = GEO.W, D = GEO.D, H = GEO.H;
+    const xE = W / 2, zF = GEO.zF, zT = GEO.zT;
+    const g = new THREE.Group();
+
+    // ---------- Piso e teto contínuos (Sala 01 + Sala 02 + salão) ----------
+    const xMin = GEO.xParedeEsq - 0.1, xMax = GEO.xMaxGeral;
+    const zMaxGeral = E.mostrar ? zF + E.comprimentoCorredor : zF + 0.5;
+    const larg = xMax - xMin, comp = zMaxGeral - zT, xC = (xMin + xMax) / 2;
+    const texPiso = novaTextura(1024, 1024, desenharGranito, true);
+    texPiso.repeat.set(larg / 1.2, comp / 1.2);
+    const matPiso = new THREE.MeshStandardMaterial({ map: texPiso, roughness: 0.32, metalness: 0.02 });
+    plano(g, larg, comp, matPiso, xC, 0, zT + comp / 2, -Math.PI / 2);
+    plano(g, larg, comp, M.teto, xC, H, zT + comp / 2, Math.PI / 2);
+
+    // ---------- Parede do fundo com recorte da janela ----------
+    const e = 0.10; // espessura da parede
+    caixaLim(g, -xE, xE, 0, J.yMin, zT - e, zT, M.parede);          // abaixo da janela
+    caixaLim(g, -xE, xE, J.yMax, H, zT - e, zT, M.parede);          // acima
+    caixaLim(g, -xE, J.xMin, J.yMin, J.yMax, zT - e, zT, M.parede); // esquerda
+    caixaLim(g, J.xMax, xE, J.yMin, J.yMax, zT - e, zT, M.parede);  // direita
+    plano(g, J.xMax - J.xMin, J.yMax - J.yMin, M.janela,
+          (J.xMin + J.xMax) / 2, (J.yMin + J.yMax) / 2, zT - e + 0.02);           // persiana + luz externa
+    caixaLim(g, J.xMin - 0.03, J.xMax + 0.03, J.yMin - 0.03, J.yMin, zT - e, zT + 0.05, M.peitoril); // peitoril
+    caixaLim(g, J.xMin, J.xMax, J.yMax - 0.04, J.yMax, zT - 0.06, zT, M.aluminio); // trilho da persiana
+    caixaLim(g, 0.05, 0.13, 0.30, 0.42, zT, zT + 0.015, M.branco);                  // tomada
+    colisorCaixa(-xE, xE, zT - e, zT + 0.05);
+
+    // ---------- Paredes laterais de vidro fosco ----------
+    // O vidro da esquerda (x = −xE) é a divisória COMPARTILHADA com a Sala 01 (construída uma vez só).
+    [-1, 1].forEach(lado => {
+      const x = lado * xE;
+      plano(g, D, H, M.vidroFosco, x, H / 2, 0, 0, Math.PI / 2);
+      for (let i = 1; i < 3; i++)                                     // emendas dos painéis
+        caixa(g, 0.012, H, 0.012, M.aluminio, x, H / 2, zT + i * D / 3);
+      [2.12, 2.20, 2.27].forEach(y =>                                 // listras mais claras no alto do vidro
+        caixa(g, 0.02, 0.025, D, M.listraVidro, x, y, 0));
+      caixaLim(g, x - 0.025, x + 0.025, 0, 0.04, zT, zF, M.aluminio);  // perfil do piso
+      caixaLim(g, x - 0.03, x + 0.03, H - 0.06, H, zT, zF, M.aluminio); // perfil do teto
+      caixaLim(g, x - 0.025, x + 0.025, 0, H, zT, zT + 0.03, M.aluminio); // perfil junto à parede
+      caixaLim(g, x - 0.03, x + 0.03, 0, H, zF - 0.03, zF + 0.03, M.aluminio); // coluna da frente
+      colisorCaixa(x - 0.04, x + 0.04, zT, zF);
+    });
+
+    // ---------- Frente de vidro e porta ----------
+    construirFachada(g, { cx: 0, largura: W, porta: CONFIG.porta, placa: CONFIG.placa });
+
+    // ---------- Luminária retangular do teto ----------
+    caixa(g, 0.28, 0.03, 1.24, M.aluminio, 0, H - 0.015, -0.1);
+    plano(g, 0.22, 1.16, M.luz, 0, H - 0.032, -0.1, Math.PI / 2);
+
+    this.el.setObject3D('mesh', g);
+  }
+});
+
+/* =====================================================================
+   4) MÓVEIS (peças reutilizáveis + mobília da Sala 02)
+   ===================================================================== */
+let _G = null; // geometrias compartilhadas das cadeiras
+function geoCadeira() {
+  if (_G) return _G;
+  _G = {
+    assento: new THREE.BoxGeometry(0.44, 0.035, 0.42),
+    // encosto curvo: pedaço de cilindro aberto, centrado atrás do assento
+    encosto: new THREE.CylinderGeometry(0.30, 0.30, 0.27, 18, 1, true, Math.PI - 0.75, 1.5),
+    lateral: new THREE.BoxGeometry(0.035, 0.19, 0.06),
+    perna: new THREE.CylinderGeometry(0.011, 0.011, 0.44, 8)
+  };
+  return _G;
+}
+// Cadeira laranja simples, virada para +z (frente do assento). Rotacione o grupo para posicionar.
+function criarCadeira() {
+  const M = materiais(), G = geoCadeira(), c = new THREE.Group();
+  malha(c, G.assento, M.cadeira, 0, 0.455, 0.02);
+  const enc = malha(c, G.encosto, M.cadeira, 0, 0.75, 0.09);
+  enc.rotation.x = -0.08;
+  malha(c, G.lateral, M.cadeira, -0.19, 0.55, -0.16);
+  malha(c, G.lateral, M.cadeira, 0.19, 0.55, -0.16);
+  [[-0.19, 0.18], [0.19, 0.18], [-0.19, -0.17], [0.19, -0.17]].forEach(([x, z]) =>
+    malha(c, G.perna, M.pes, x, 0.22, z));
+  return c;
+}
+// Cadeira de escritório: mesma concha laranja, braços pretos, coluna e base de 5 rodinhas
+function criarCadeiraEscritorio() {
+  const M = materiais(), G = geoCadeira(), c = new THREE.Group();
+  malha(c, G.assento, M.cadeira, 0, 0.475, 0.02);
+  const enc = malha(c, G.encosto, M.cadeira, 0, 0.77, 0.09);
+  enc.rotation.x = -0.08;
+  malha(c, G.lateral, M.cadeira, -0.19, 0.57, -0.16);
+  malha(c, G.lateral, M.cadeira, 0.19, 0.57, -0.16);
+  caixa(c, 0.2, 0.05, 0.2, M.preto, 0, 0.432, 0);                 // mecanismo
+  cilindro(c, 0.025, 0.31, M.preto, 0, 0.26, 0, 10);              // coluna a gás
+  for (let i = 0; i < 5; i++) {                                   // base estrela + rodinhas
+    const a = i * 72 * GRAU + 0.3;
+    const b = caixa(c, 0.3, 0.035, 0.045, M.preto, Math.cos(a) * 0.15, 0.09, Math.sin(a) * 0.15);
+    b.rotation.y = -a;
+    const r = cilindro(c, 0.025, 0.03, M.preto, Math.cos(a) * 0.29, 0.03, Math.sin(a) * 0.29, 10);
+    r.rotation.z = Math.PI / 2;
+  }
+  [-1, 1].forEach(s => {                                          // braços pretos
+    caixa(c, 0.03, 0.21, 0.04, M.preto, s * 0.24, 0.58, -0.06);
+    caixa(c, 0.05, 0.025, 0.27, M.preto, s * 0.24, 0.695, -0.0);
+  });
+  return c;
+}
+function criarMesaRedonda(raio, altura) {
+  const M = materiais(), m = new THREE.Group();
+  malha(m, new THREE.CylinderGeometry(raio, raio, 0.03, 48), M.mesa, 0, altura - 0.015, 0);
+  cilindro(m, 0.12, 0.02, M.mesa, 0, altura - 0.04, 0);
+  cilindro(m, 0.035, altura - 0.1, M.mesa, 0, (altura - 0.1) / 2 + 0.05, 0);
+  const b1 = caixa(m, 0.72, 0.035, 0.05, M.mesa, 0, 0.05, 0); b1.rotation.y = 45 * GRAU;
+  const b2 = caixa(m, 0.72, 0.035, 0.05, M.mesa, 0, 0.05, 0); b2.rotation.y = -45 * GRAU;
+  [45, 135, 225, 315].forEach(a => cilindro(m, 0.025, 0.035, M.mesa,
+    Math.cos(a * GRAU) * 0.34, 0.017, Math.sin(a * GRAU) * 0.34, 10));
+  // caneta preta sobre a mesa (como nas fotos)
+  const caneta = cilindro(m, 0.005, 0.14, M.preto, 0.03, altura + 0.005, -0.05, 8);
+  caneta.rotation.set(Math.PI / 2, 0, 0.35);
+  return m;
+}
+function criarMesaRetangular() {
+  const M = materiais(), m = new THREE.Group();
+  caixa(m, 1.2, 0.03, 0.6, M.mesa, 0, 0.735, 0);
+  [[-0.55, -0.25], [0.55, -0.25], [-0.55, 0.25], [0.55, 0.25]].forEach(([x, z]) =>
+    caixa(m, 0.04, 0.72, 0.04, M.pes, x, 0.36, z));
+  return m;
+}
+function criarLixeira() {
+  const M = materiais(), l = new THREE.Group();
+  cilindro(l, 0.11, 0.27, M.metal, 0, 0.135, 0, 24);
+  cilindro(l, 0.112, 0.012, M.preto, 0, 0.27, 0, 24);   // anel escuro
+  cilindro(l, 0.11, 0.035, M.metal, 0, 0.293, 0, 24);   // tampa
+  const aba = cilindro(l, 0.075, 0.006, M.aluminio, 0, 0.313, 0, 24); // tampa basculante
+  aba.rotation.x = 0.06;
+  return l;
+}
+// Monitor (tela voltada para −z local). y = 0 é o tampo da mesa.
+function criarMonitor() {
+  const M = materiais(), g = new THREE.Group();
+  caixa(g, 0.62, 0.37, 0.03, M.preto, 0, 0.30, 0);          // corpo/moldura
+  caixa(g, 0.60, 0.345, 0.002, M.tela, 0, 0.305, -0.016);   // tela
+  caixa(g, 0.035, 0.008, 0.002, M.prata, 0, 0.124, -0.016); // logotipo na moldura
+  caixa(g, 0.05, 0.30, 0.025, M.prata, 0, 0.16, 0.04);      // haste prateada
+  caixa(g, 0.22, 0.012, 0.18, M.prata, 0, 0.006, 0.03);     // base prateada
+  return g;
+}
+
+AFRAME.registerComponent('moveis', {
+  init() {
+    const g = new THREE.Group();
+    const C = CONFIG, m = C.mesa;
+    const mesa = criarMesaRedonda(m.raio, m.altura);
+    mesa.position.set(m.x, 0, m.z);
+    g.add(mesa);
+    colisorCirculo(m.x, m.z, m.raio + 0.02);
+
+    C.cadeiras.forEach(c => {
+      const cad = criarCadeira();
+      cad.position.set(c.x, 0, c.z);
+      cad.rotation.y = Math.atan2(m.x - c.x, m.z - c.z) + c.giro * GRAU; // vira para a mesa
+      g.add(cad);
+      colisorCirculo(c.x, c.z, 0.24);
+    });
+
+    const lix = criarLixeira();
+    lix.position.set(C.lixeira.x, 0, C.lixeira.z);
+    g.add(lix);
+    colisorCirculo(C.lixeira.x, C.lixeira.z, 0.13);
+
+    this.el.setObject3D('mesh', g);
+  }
+});
+
+/* =====================================================================
+   5) SALA 01 — estrutura + mobiliário (à esquerda da Sala 02)
+   ===================================================================== */
+AFRAME.registerComponent('sala-01', {
+  init() {
+    const M = materiais(), S1 = CONFIG.sala01, J = S1.janela;
+    const H = GEO.H, zF = GEO.zF, zT = GEO.zT, cx = GEO.cx01;
+    const xL = GEO.xParedeEsq, xR = -GEO.W / 2;        // xR = vidro fosco compartilhado (já existe)
+    const g = new THREE.Group();
+
+    // ---------- Parede esquerda branca (também é a parede do salão) ----------
+    caixaLim(g, xL - 0.1, xL, 0, H, zT - 0.1, zF, M.parede);
+    colisorCaixa(xL - 0.1, xL, zT - 0.1, zF);
+
+    // ---------- Parede do fundo branca com janela vertical estreita ----------
+    const e = 0.10, jx0 = cx + J.xMin, jx1 = cx + J.xMax;
+    caixaLim(g, xL, xR, 0, J.yMin, zT - e, zT, M.parede);
+    caixaLim(g, xL, xR, J.yMax, H, zT - e, zT, M.parede);
+    caixaLim(g, xL, jx0, J.yMin, J.yMax, zT - e, zT, M.parede);
+    caixaLim(g, jx1, xR, J.yMin, J.yMax, zT - e, zT, M.parede);
+    plano(g, jx1 - jx0, J.yMax - J.yMin, M.janelaPequena, (jx0 + jx1) / 2, (J.yMin + J.yMax) / 2, zT - e + 0.02);
+    caixaLim(g, jx0 - 0.02, jx1 + 0.02, J.yMin - 0.025, J.yMin, zT - e, zT + 0.03, M.peitoril);
+    caixaLim(g, jx0, jx1, J.yMax - 0.035, J.yMax, zT - 0.05, zT, M.aluminio);  // trilho da persiana
+    tubo(g, [jx0 + 0.03, J.yMax - 0.04, zT + 0.01], [jx0 + 0.03, J.yMin + 0.1, zT + 0.01], 0.003, M.aluminio); // cordão
+    colisorCaixa(xL, xR, zT - e, zT + 0.04);
+
+    // ---------- Rodapé de granito e moldura do teto ----------
+    caixaLim(g, xL, xL + 0.012, 0, 0.07, zT, zF, M.peitoril);
+    caixaLim(g, xL, xR, 0, 0.07, zT, zT + 0.012, M.peitoril);
+    caixaLim(g, xL, xL + 0.04, H - 0.06, H, zT, zF, M.parede);
+    caixaLim(g, xL, xR, H - 0.06, H, zT, zT + 0.04, M.parede);
+
+    // ---------- Tomadas, canaleta e cabos ----------
+    caixaLim(g, xL, xL + 0.03, 0.34, 0.40, zF - 1.00, zF - 0.05, M.branco);    // canaleta na parede esquerda
+    caixaLim(g, xL, xL + 0.04, 0.30, 0.44, zF - 0.30, zF - 0.18, M.branco);    // caixa de tomada
+    caixaLim(g, cx + 0.70, cx + 0.78, 0.30, 0.42, zT, zT + 0.015, M.branco);   // tomada no fundo, sob a janela
+    tubo(g, [xL + 0.03, 0.005, zF - 1.0], [xL + 0.05, 0.005, CONFIG.sala01.mesa.z + 0.3], 0.004, M.preto); // cabo no piso
+
+    // ---------- Fachada, porta e placa "Sala de Estudo 01" ----------
+    caixaLim(g, xL, xL + 0.04, 0, H, zF - 0.03, zF + 0.03, M.aluminio);       // perfil junto à parede
+    construirFachada(g, { cx, largura: S1.largura, porta: S1.porta, placa: S1.placa });
+
+    // ---------- Luminárias retangulares (no sentido da largura) ----------
+    S1.luminarias.forEach(z => {
+      caixa(g, 1.24, 0.03, 0.28, M.aluminio, cx, H - 0.015, z);
+      plano(g, 1.16, 0.22, M.luz, cx, H - 0.032, z, Math.PI / 2);
+    });
+
+    // ================= MOBILIÁRIO =================
+    const ms = S1.mesa, top = ms.altura;
+    const mx0 = xL + ms.afastamentoParede, mx1 = mx0 + ms.comprimento;
+    const mz0 = ms.z - ms.profundidade / 2, mz1 = ms.z + ms.profundidade / 2;
+
+    // Mesa retangular branca de cantos arredondados
+    malha(g, geoTampoArredondado(ms.comprimento, ms.profundidade, 0.05, 0.025), M.mesa,
+          (mx0 + mx1) / 2, top - 0.025, ms.z);
+    caixa(g, 0.04, top - 0.025, 0.04, M.pes, mx1 - 0.06, (top - 0.025) / 2, mz0 + 0.06);  // pés metálicos
+    caixa(g, 0.04, top - 0.025, 0.04, M.pes, mx1 - 0.06, (top - 0.025) / 2, mz1 - 0.06);
+    caixaLim(g, mx0 + S1.gaveteiro.largura, mx1 - 0.06, top - 0.09, top - 0.035, mz0 + 0.04, mz0 + 0.07, M.pes); // travessa
+
+    // Gaveteiro branco: gaveta + porta com painel perfurado (voltados para o fundo/cadeira de escritório)
+    const gx0 = mx0, gx1 = mx0 + S1.gaveteiro.largura, gTopo = top - 0.03;
+    caixaLim(g, gx0, gx1, 0.02, gTopo, mz0 + 0.02, mz1 - 0.02, M.mesa);
+    caixaLim(g, gx0 + 0.02, gx1 - 0.02, gTopo - 0.16, gTopo - 0.02, mz0 + 0.012, mz0 + 0.02, M.branco);  // frente da gaveta
+    caixaLim(g, (gx0 + gx1) / 2 - 0.06, (gx0 + gx1) / 2 + 0.06, gTopo - 0.09, gTopo - 0.075, mz0, mz0 + 0.012, M.prata); // puxador
+    caixaLim(g, gx0 + 0.02, gx1 - 0.02, 0.05, gTopo - 0.18, mz0 + 0.012, mz0 + 0.02, M.branco);        // porta
+    caixaLim(g, gx1 - 0.15, gx1 - 0.04, 0.09, gTopo - 0.24, mz0 + 0.008, mz0 + 0.012, M.perfurado);   // painel perfurado
+    cilindro(g, 0.012, 0.01, M.prata, gx0 + 0.06, gTopo - 0.3, mz0 + 0.008, 10).rotation.x = Math.PI / 2; // fechadura
+    caixaLim(g, gx1 - 0.002, gx1 + 0.002, 0.08, gTopo - 0.1, mz1 - 0.2, mz1 - 0.06, M.perfurado);     // ventilação lateral
+    colisorCaixa(xL, mx1 + 0.02, mz0 - 0.02, mz1 + 0.02);
+
+    // Monitor, teclado, mousepad e mouse com fio
+    const mon = criarMonitor();
+    mon.position.set(cx + S1.monitor.x, top, S1.monitor.z);
+    g.add(mon);
+    const tx = cx + S1.teclado.x, tz = S1.teclado.z;
+    caixa(g, 0.44, 0.018, 0.14, M.preto, tx, top + 0.009, tz);
+    plano(g, 0.43, 0.13, M.teclado, tx, top + 0.0185, tz, -Math.PI / 2);
+    const px = cx + S1.mousepad.x, pz = S1.mousepad.z;
+    caixa(g, 0.22, 0.003, 0.18, M.azul, px, top + 0.0015, pz);
+    const mouse = malha(g, new THREE.SphereGeometry(0.03, 12, 8), M.preto, px + 0.02, top + 0.016, pz);
+    mouse.scale.set(0.8, 0.5, 1.2);
+    tubo(g, [px + 0.02, top + 0.012, pz + 0.035], [cx + S1.monitor.x + 0.08, top + 0.005, S1.monitor.z + 0.06], 0.0025, M.preto);
+    tubo(g, [cx + S1.monitor.x, top + 0.12, S1.monitor.z + 0.06], [cx + S1.monitor.x - 0.05, top, mz1 - 0.01], 0.003, M.preto);
+
+    // Cadeira simples (lado da entrada, virada para a mesa)
+    const cs = S1.cadeiraSimples;
+    const c1 = criarCadeira();
+    c1.position.set(cx + cs.x, 0, cs.z);
+    c1.rotation.y = Math.PI + cs.giro * GRAU;
+    g.add(c1);
+    colisorCirculo(cx + cs.x, cs.z, 0.24);
+
+    // Cadeira de escritório (atrás da mesa, virada para o monitor)
+    const ce = S1.cadeiraEscritorio;
+    const c2 = criarCadeiraEscritorio();
+    c2.position.set(cx + ce.x, 0, ce.z);
+    c2.rotation.y = ce.giro * GRAU;
+    g.add(c2);
+    colisorCirculo(cx + ce.x, ce.z, 0.3);
+
+    // Lixeira de inox no canto esquerdo da entrada
+    const lix = criarLixeira();
+    lix.position.set(cx + S1.lixeira.x, 0, S1.lixeira.z);
+    g.add(lix);
+    colisorCirculo(cx + S1.lixeira.x, S1.lixeira.z, 0.13);
+
+    this.el.setObject3D('mesh', g);
+  }
+});
+
+/* =====================================================================
+   5b) SALAS 03 e 04 — cópias da Sala 02 com 4 cadeiras
+   Cada cópia monta: parede do fundo com janela, vidro fosco DA DIREITA
+   (o da esquerda é o da sala anterior, compartilhado), fachada/porta/placa,
+   luminária, mesa redonda, 4 cadeiras e lixeira.
+   ===================================================================== */
+AFRAME.registerComponent('salas-copia', {
+  init() {
+    const M = materiais(), J = CONFIG.janela, CM = CONFIG.copiaMobilia;
+    const W = GEO.W, D = GEO.D, H = GEO.H, xE = W / 2, zF = GEO.zF, zT = GEO.zT;
+    const g = new THREE.Group();
+
+    CONFIG.salasCopia.forEach((sala, i) => {
+      const cx = GEO.cxCopias[i];
+
+      // ---------- Parede do fundo com janela (igual à Sala 02) ----------
+      const e = 0.10;
+      caixaLim(g, cx - xE, cx + xE, 0, J.yMin, zT - e, zT, M.parede);
+      caixaLim(g, cx - xE, cx + xE, J.yMax, H, zT - e, zT, M.parede);
+      caixaLim(g, cx - xE, cx + J.xMin, J.yMin, J.yMax, zT - e, zT, M.parede);
+      caixaLim(g, cx + J.xMax, cx + xE, J.yMin, J.yMax, zT - e, zT, M.parede);
+      plano(g, J.xMax - J.xMin, J.yMax - J.yMin, M.janela,
+            cx + (J.xMin + J.xMax) / 2, (J.yMin + J.yMax) / 2, zT - e + 0.02);
+      caixaLim(g, cx + J.xMin - 0.03, cx + J.xMax + 0.03, J.yMin - 0.03, J.yMin, zT - e, zT + 0.05, M.peitoril);
+      caixaLim(g, cx + J.xMin, cx + J.xMax, J.yMax - 0.04, J.yMax, zT - 0.06, zT, M.aluminio);
+      caixaLim(g, cx + 0.05, cx + 0.13, 0.30, 0.42, zT, zT + 0.015, M.branco);
+      colisorCaixa(cx - xE, cx + xE, zT - e, zT + 0.05);
+
+      // ---------- Vidro fosco da direita (compartilhado com a próxima sala) ----------
+      const x = cx + xE;
+      plano(g, D, H, M.vidroFosco, x, H / 2, 0, 0, Math.PI / 2);
+      for (let k = 1; k < 3; k++) caixa(g, 0.012, H, 0.012, M.aluminio, x, H / 2, zT + k * D / 3);
+      [2.12, 2.20, 2.27].forEach(y => caixa(g, 0.02, 0.025, D, M.listraVidro, x, y, 0));
+      caixaLim(g, x - 0.025, x + 0.025, 0, 0.04, zT, zF, M.aluminio);
+      caixaLim(g, x - 0.03, x + 0.03, H - 0.06, H, zT, zF, M.aluminio);
+      caixaLim(g, x - 0.025, x + 0.025, 0, H, zT, zT + 0.03, M.aluminio);
+      caixaLim(g, x - 0.03, x + 0.03, 0, H, zF - 0.03, zF + 0.03, M.aluminio);
+      colisorCaixa(x - 0.04, x + 0.04, zT, zF);
+
+      // ---------- Fachada, porta e placa ----------
+      construirFachada(g, { cx, largura: W, porta: CONFIG.porta,
+                            placa: Object.assign({}, CONFIG.placa, { texto: sala.placa }) });
+
+      // ---------- Luminária ----------
+      caixa(g, 0.28, 0.03, 1.24, M.aluminio, cx, H - 0.015, -0.1);
+      plano(g, 0.22, 1.16, M.luz, cx, H - 0.032, -0.1, Math.PI / 2);
+
+      // ---------- Mobília: mesa redonda + 4 cadeiras distribuídas igualmente ----------
+      const mz = CM.mesa.z, m = CONFIG.mesa;
+      const mesa = criarMesaRedonda(m.raio, m.altura);
+      mesa.position.set(cx, 0, mz);
+      g.add(mesa);
+      colisorCirculo(cx, mz, m.raio + 0.02);
+      for (let k = 0; k < 4; k++) {
+        const a = (CM.anguloInicial + k * 90) * GRAU;
+        const px = cx + Math.sin(a) * CM.distanciaCadeiras, pz = mz + Math.cos(a) * CM.distanciaCadeiras;
+        const c = criarCadeira();
+        c.position.set(px, 0, pz);
+        c.rotation.y = Math.atan2(cx - px, mz - pz);           // virada para a mesa
+        g.add(c);
+        colisorCirculo(px, pz, 0.24);
+      }
+      const lix = criarLixeira();                              // mesma posição relativa da Sala 02
+      lix.position.set(cx + CONFIG.lixeira.x, 0, CONFIG.lixeira.z);
+      g.add(lix);
+      colisorCirculo(cx + CONFIG.lixeira.x, CONFIG.lixeira.z, 0.13);
+    });
+
+    this.el.setObject3D('mesh', g);
+  }
+});
+
+/* =====================================================================
+   6) ÁREA EXTERNA: corredor em frente às 4 salas + espaço coletivo (livre)
+   ===================================================================== */
+// Reflexo suave das luminárias no piso polido (mancha alongada, aditiva)
+let _texReflexo = null;
+function materialReflexo() {
+  if (!_texReflexo) _texReflexo = novaTextura(256, 64, (g, w, h) => {
+    g.setTransform(w / h, 0, 0, 1, 0, 0);          // círculo esticado = elipse alongada
+    const gr = g.createRadialGradient(h / 2, h / 2, 0, h / 2, h / 2, h / 2);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,0.35)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, h, h);
+  });
+  return new THREE.MeshBasicMaterial({ map: _texReflexo, transparent: true, opacity: 0.22,
+    blending: THREE.AdditiveBlending, depthWrite: false });
+}
+// Luminária fluorescente comprida (2 lâmpadas + refletor), comprida no eixo x
+function luminariaFluorescente(g, x, z, comp, H) {
+  const M = materiais();
+  caixa(g, comp + 0.05, 0.03, 0.30, M.aluminio, x, H - 0.015, z);            // corpo
+  plano(g, comp, 0.24, M.branco, x, H - 0.031, z, Math.PI / 2);              // refletor
+  [-0.055, 0.055].forEach(dz => {                                            // lâmpadas
+    const t = cilindro(g, 0.014, comp - 0.06, M.luz, x, H - 0.05, z + dz, 8);
+    t.rotation.z = Math.PI / 2;
+  });
+}
+// Pilar retangular branco com rodapé de granito e moldura no topo
+function pilar(g, x, z, w, d, H) {
+  const M = materiais();
+  caixa(g, w, H, d, M.parede, x, H / 2, z);
+  caixa(g, w + 0.02, 0.07, d + 0.02, M.peitoril, x, 0.035, z);
+  caixa(g, w + 0.06, 0.08, d + 0.06, M.parede, x, H - 0.04, z);
+  colisorCaixa(x - w / 2, x + w / 2, z - d / 2, z + d / 2);
+}
+// Extintor de incêndio vermelho com placa de sinalização (montado numa face voltada para +z/−z)
+function extintor(g, x, y0, z, sentido) {
+  const M = materiais();
+  const verm = new THREE.MeshStandardMaterial({ color: '#b5161b', roughness: 0.35, metalness: 0.1 });
+  const zc = z + sentido * 0.1;
+  cilindro(g, 0.085, 0.50, verm, x, y0 + 0.25, zc, 16);                      // cilindro
+  malha(g, new THREE.SphereGeometry(0.085, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), verm, x, y0 + 0.5, zc);
+  cilindro(g, 0.02, 0.08, M.preto, x, y0 + 0.60, zc, 8);                     // válvula
+  caixa(g, 0.12, 0.015, 0.03, M.preto, x + 0.03, y0 + 0.65, zc);             // gatilho
+  tubo(g, [x + 0.03, y0 + 0.62, zc], [x + 0.10, y0 + 0.25, zc + sentido * 0.04], 0.008, M.preto); // mangueira
+  caixa(g, 0.06, 0.06, 0.02, M.metal, x, y0 + 0.62, z + sentido * 0.01);      // suporte
+  // placa de sinalização acima
+  const tp = novaTextura(128, 192, (c, w, h) => {
+    c.fillStyle = '#c8161d'; c.fillRect(0, 0, w, h);
+    c.fillStyle = '#ffffff'; c.fillRect(10, 10, w - 20, h - 20);
+    c.fillStyle = '#c8161d'; c.fillRect(18, 18, w - 36, h - 36);
+    c.fillStyle = '#ffffff'; c.beginPath(); c.arc(w / 2, h * 0.38, 22, 0, Math.PI * 2); c.fill();
+    c.fillRect(w / 2 - 14, h * 0.45, 28, 50);
+  });
+  const placa = plano(g, 0.20, 0.30, new THREE.MeshStandardMaterial({ map: tp, roughness: 0.6 }),
+                      x, y0 + 1.0, z + sentido * 0.003, 0, sentido > 0 ? 0 : Math.PI);
+  return placa;
+}
+
+AFRAME.registerComponent('area-externa', {
+  init() {
+    const E = CONFIG.externo;
+    if (!E.mostrar) return;
+    const M = materiais(), C = CONFIG.corredor;
+    const zF = GEO.zF, zT = GEO.zT, H = GEO.H;
+    const XL = GEO.xParedeEsq, XU = GEO.xUltimoVidro, XR = GEO.xMaxGeral;
+    const zMax = zF + E.comprimentoCorredor;
+    const zP = zF + C.largura;                     // linha dos pilares (fim do corredor)
+    const g = new THREE.Group();
+
+    // ---------- Ponta esquerda: parede branca perpendicular à fachada ----------
+    const zPE = zF + C.paredeEsquerda.comprimento;
+    caixaLim(g, XL - 0.1, XL, 0, H, zF, zMax, M.parede);                         // parede contínua
+    colisorCaixa(XL - 0.1, XL, zF, zMax);
+    caixaLim(g, XL, XL + 0.012, 0, 0.07, zF, zMax, M.peitoril);                  // rodapé de granito
+    caixaLim(g, XL, XL + 0.025, 0.30, 0.35, zF + 0.05, zPE - 0.2, M.branco);     // canaleta
+    caixaLim(g, XL, XL + 0.012, 0.36, 0.48, zF + 1.30, zF + 1.38, M.branco);     // tomadas (as do rodapé
+    caixaLim(g, XL, XL + 0.012, 0.36, 0.48, zF + 1.46, zF + 1.54, M.branco);     //  já existentes continuam)
+    caixaLim(g, XL, XL + 0.05, H - 0.07, H, zF, zMax, M.parede);                 // moldura do teto
+    // retorno de parede/pilar largo no canto do corredor (primeiro plano das fotos)
+    const R = C.retornoEsquerdo;
+    caixaLim(g, XL, XL + R.largura, 0, H, zP, zP + R.profundidade, M.parede);
+    caixaLim(g, XL, XL + R.largura + 0.012, 0, 0.07, zP - 0.012, zP + R.profundidade + 0.012, M.peitoril);
+    colisorCaixa(XL, XL + R.largura, zP, zP + R.profundidade);
+
+    // ---------- Ponta direita: parede branca com abertura lateral ----------
+    // Bloco do prédio atrás da Sala 04 e da parede da ponta (fecha a vista pelo vidro fosco)
+    const zPD = zF + C.paredeDireita.comprimento;
+    caixaLim(g, XU + 0.05, XR, 0, H, zT - 0.1, zPD, M.parede);
+    colisorCaixa(XU + 0.05, XR, zT - 0.1, zPD);
+    caixaLim(g, XU + 0.04, XU + 0.052, 0, 0.07, zF, zPD, M.peitoril);            // rodapé da ponta
+    caixaLim(g, XU + 0.05, XR, 0, 0.07, zPD, zPD + 0.012, M.peitoril);           // rodapé após a abertura
+    caixaLim(g, XU + 0.04, XU + 0.065, 0.30, 0.35, zF + 0.05, zPD - 0.05, M.branco); // canaleta
+    caixaLim(g, XU + 0.04, XU + 0.052, 0.36, 0.48, zF + 0.35, zF + 0.43, M.branco);   // tomada
+    // armário baixo de madeira junto à parede, visto pela abertura
+    const A = C.armario, madeira = new THREE.MeshStandardMaterial({ color: '#b58a5a', roughness: 0.7 });
+    const ax0 = XU + A.x;
+    caixaLim(g, ax0, ax0 + A.largura, 0.02, A.altura, zPD, zPD + A.profundidade, madeira);
+    caixaLim(g, ax0 + A.largura / 2 - 0.003, ax0 + A.largura / 2 + 0.003, 0.05, A.altura - 0.03,
+             zPD + A.profundidade, zPD + A.profundidade + 0.003, M.preto);   // fresta entre portas
+    colisorCaixa(ax0, ax0 + A.largura, zPD, zPD + A.profundidade);
+    // limite direito do ambiente principal (além da abertura)
+    caixaLim(g, XR, XR + 0.1, 0, H, zPD, zMax, M.parede);
+    colisorCaixa(XR, XR + 0.1, zPD, zMax);
+
+    // ---------- Fundo do espaço coletivo (longe; não fecha o corredor) ----------
+    caixaLim(g, XL, XR, 0, H, zMax, zMax + 0.1, M.parede);
+    colisorCaixa(XL, XR, zMax, zMax + 0.1);
+
+    // ---------- Pilares retangulares brancos (um com extintor) ----------
+    const P = C.pilares, zc = zP + P.profundidade / 2;
+    P.xs.forEach((x, i) => {
+      pilar(g, x, zc, P.largura, P.profundidade, H);
+      if (i === C.pilarComExtintor) extintor(g, x, 0.85, zP, -1);   // face voltada para as salas
+    });
+
+    // ---------- Luminárias fluorescentes ----------
+    const L = C.luminarias;
+    [GEO.cx01, 0, ...GEO.cxCopias].forEach(x => {                   // uma por sala, ao longo do corredor
+      luminariaFluorescente(g, x, zF + L.z, L.comprimento, H);
+      plano(g, L.comprimento * 1.4, 0.5, materialReflexo(), x, 0.003, zF + L.z, -Math.PI / 2);
+    });
+    luminariaFluorescente(g, XU + 1.6, zF + L.z + 0.6, L.comprimento, H); // na abertura da ponta direita
+    const EC = C.espacoColetivo;                                    // espaço coletivo (ainda sem mobília)
+    for (let f = 1; f <= EC.fileiras; f++) {
+      const z = zP + P.profundidade + f * EC.espacamento - EC.espacamento / 2;
+      if (z > zMax - 0.5) break;
+      for (let x = XL + 1.8; x < XR - 0.8; x += EC.espacamento) luminariaFluorescente(g, x, z, L.comprimento, H);
+    }
+
+    this.el.setObject3D('mesh', g);
+  }
+});
+
+/* =====================================================================
+   7) ILUMINAÇÃO: institucional, clara e uniforme
+   ===================================================================== */
+AFRAME.registerComponent('iluminacao', {
+  init() {
+    const L = CONFIG.luz, PI = Math.PI, H = GEO.H;
+    const g = new THREE.Group();
+    g.add(new THREE.HemisphereLight('#ffffff', '#b9b6ae', L.hemisferica * PI));
+    g.add(new THREE.AmbientLight('#ffffff', L.ambiente * PI));
+    const dir = new THREE.DirectionalLight('#fffaf0', L.direcional * PI);
+    dir.position.set(0.8, 4, 1.5);
+    g.add(dir); g.add(dir.target);
+    const lum2 = new THREE.PointLight('#ffffff', L.luminaria, 7, 2);     // Sala 02
+    lum2.position.set(0, H - 0.15, -0.1);
+    g.add(lum2);
+    const lum1 = new THREE.PointLight('#ffffff', L.luminaria, 7, 2);     // Sala 01
+    lum1.position.set(GEO.cx01, H - 0.15, 0);
+    g.add(lum1);
+    GEO.cxCopias.forEach(cx => {                                         // Salas 03, 04...
+      const l = new THREE.PointLight('#ffffff', L.luminaria, 7, 2);
+      l.position.set(cx, H - 0.15, -0.1);
+      g.add(l);
+    });
+    const jan = new THREE.PointLight('#f2f7ff', L.janela, 4, 2);         // claridade da janela (Sala 02)
+    jan.position.set(0, 1.4, GEO.zT + 0.3);
+    g.add(jan);
+    this.el.setObject3D('luzes', g);
+  }
+});
+
+// Joystick virtual na tela (celular/tablet) — preenchido pelo script do final da página
+const JOY_TOQUE = { ativo: false, x: 0, y: 0 };
+// Mensagem rápida no rodapé (ex.: joystick conectado)
+function avisoHUD(texto) {
+  const hud = document.getElementById('hud');
+  if (!hud) return;
+  const original = hud.dataset.original || hud.textContent;
+  hud.dataset.original = original;
+  hud.textContent = texto;
+  clearTimeout(avisoHUD._t);
+  avisoHUD._t = setTimeout(() => { hud.textContent = original; }, 4000);
+}
+
+/* =====================================================================
+   8) JOGADOR: teclado/mouse no computador + controles no VR
+   ===================================================================== */
+AFRAME.registerComponent('jogador', {
+  init() {
+    const J = CONFIG.jogador;
+    this.el.object3D.position.set(J.x, 0, J.z);
+    this.camEl = document.getElementById('camera');
+    this.cam = this.camEl.object3D;
+    this.joyA = false;
+    window.addEventListener('gamepadconnected', e => avisoHUD('Joystick conectado: ' + e.gamepad.id));
+    this.teclas = {};
+    this.giroLiberado = true;
+    this.botaoA = false;
+    this.p = new THREE.Vector3();
+    this.p2 = new THREE.Vector3();
+    this.dir = new THREE.Vector3();
+
+    window.addEventListener('keydown', e => {
+      this.teclas[e.code] = true;
+      if (e.code === 'KeyE' && !e.repeat) alternarPortaProxima(this.cam);
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', e => { this.teclas[e.code] = false; });
+    window.addEventListener('blur', () => { this.teclas = {}; });
+  },
+
+  // Giro instantâneo (snap turn) em torno da cabeça, para não enjoar no VR
+  girar(sentido) { this.girarAngulo(sentido * CONFIG.jogador.giroVR * GRAU); },
+  girarAngulo(ang) {
+    const rig = this.el.object3D;
+    this.cam.getWorldPosition(this.p);
+    rig.rotation.y += ang;
+    rig.updateMatrixWorld(true);
+    this.cam.getWorldPosition(this.p2);
+    rig.position.x += this.p.x - this.p2.x;
+    rig.position.z += this.p.z - this.p2.z;
+  },
+
+  tick(t, dtMs) {
+    const dt = Math.min(dtMs || 16, 100) / 1000;
+    const k = this.teclas, J = CONFIG.jogador;
+    let frente = 0, lado = 0;
+    if (k.KeyW || k.ArrowUp) frente += 1;
+    if (k.KeyS || k.ArrowDown) frente -= 1;
+    if (k.KeyD || k.ArrowRight) lado += 1;
+    if (k.KeyA || k.ArrowLeft) lado -= 1;
+    let vel = J.velocidade * (k.ShiftLeft || k.ShiftRight ? 1.8 : 1);
+
+    // --- Joystick/controle no computador (Xbox, PlayStation ou genérico, via Gamepad API) ---
+    //   analógico esquerdo = andar · analógico direito = olhar · A/✕ = porta · L3, LT ou RT = correr
+    if (!this.el.sceneEl.is('vr-mode') && navigator.getGamepads) {
+      const zona = v => (Math.abs(v || 0) > 0.18 ? v : 0);
+      for (const gp of navigator.getGamepads()) {
+        if (!gp || !gp.connected || gp.axes.length < 2) continue;
+        lado += zona(gp.axes[0]);
+        frente -= zona(gp.axes[1]);
+        const rx = zona(gp.axes[2]), ry = zona(gp.axes[3]);
+        if (rx) this.girarAngulo(-rx * 2.2 * dt);
+        if (ry) {
+          const lc = this.camEl.components['look-controls'];
+          if (lc && lc.pitchObject) {
+            const po = lc.pitchObject;
+            po.rotation.x = Math.max(-1.5, Math.min(1.5, po.rotation.x - ry * 1.6 * dt));
+          }
+        }
+        const b = i => !!(gp.buttons[i] && gp.buttons[i].pressed);
+        if (b(0) && !this.joyA) alternarPortaProxima(this.cam);
+        this.joyA = b(0);
+        if (b(10) || b(6) || b(7)) vel = J.velocidade * 1.8;
+        break;                                           // usa o primeiro controle conectado
+      }
+    }
+    // --- Joystick virtual na tela (toque) ---
+    if (JOY_TOQUE.ativo) { lado += JOY_TOQUE.x; frente -= JOY_TOQUE.y; }
+
+    // --- Controles VR (lê o gamepad de cada controle direto da sessão WebXR) ---
+    const cena = this.el.sceneEl;
+    const xr = cena.renderer && cena.renderer.xr;
+    const sessao = cena.is('vr-mode') && xr && xr.getSession ? xr.getSession() : null;
+    if (sessao) {
+      for (const src of sessao.inputSources) {
+        const gp = src.gamepad;
+        if (!gp) continue;
+        const ax = gp.axes.length >= 4 ? gp.axes[2] : (gp.axes[0] || 0);
+        const ay = gp.axes.length >= 4 ? gp.axes[3] : (gp.axes[1] || 0);
+        if (src.handedness === 'left') {
+          if (Math.abs(ax) > 0.15) lado += ax;
+          if (Math.abs(ay) > 0.15) frente -= ay;
+        } else if (src.handedness === 'right') {
+          if (this.giroLiberado && Math.abs(ax) > 0.7) { this.girar(ax > 0 ? -1 : 1); this.giroLiberado = false; }
+          if (Math.abs(ax) < 0.3) this.giroLiberado = true;
+          const a = gp.buttons[4] && gp.buttons[4].pressed;   // botão A
+          if (a && !this.botaoA) alternarPortaProxima(this.cam);
+          this.botaoA = !!a;
+        }
+      }
+    }
+    if (!frente && !lado) return;
+
+    // Direção para onde a cabeça está olhando (só no plano do chão)
+    this.cam.getWorldDirection(this.dir);           // eixo +z do objeto = para trás
+    let fx = -this.dir.x, fz = -this.dir.z;
+    const n = Math.hypot(fx, fz) || 1; fx /= n; fz /= n;
+    const rx = -fz, rz = fx;                         // direita
+    let mx = fx * frente + rx * lado, mz = fz * frente + rz * lado;
+    const len = Math.hypot(mx, mz);
+    if (len > 1) { mx /= len; mz /= len; }
+    mx *= vel * dt; mz *= vel * dt;
+
+    // Colisão com deslizamento: tenta mover nos dois eixos, depois em cada eixo
+    this.cam.getWorldPosition(this.p);
+    const r = J.raio, x = this.p.x, z = this.p.z, pos = this.el.object3D.position;
+    if (colide(x, z, r)) { pos.x += mx; pos.z += mz; return; } // já dentro de algo (VR room-scale): libera
+    if (!colide(x + mx, z + mz, r)) { pos.x += mx; pos.z += mz; }
+    else if (!colide(x + mx, z, r)) { pos.x += mx; }
+    else if (!colide(x, z + mz, r)) { pos.z += mz; }
+  }
+});
+</script>
+
+<!-- =====================================================================
+     CENA
+     ===================================================================== -->
+<a-scene
+  renderer="antialias: true; colorManagement: true; foveationLevel: 1; maxCanvasWidth: 1920; maxCanvasHeight: 1920"
+  light="defaultLightsEnabled: false"
+  background="color: #e9ecea"
+  vr-mode-ui="enabled: true"
+  loading-screen="dotsColor: #f28a26; backgroundColor: #e9ecea"
+  portas>
+
+  <!-- Iluminação -->
+  <a-entity iluminacao></a-entity>
+
+  <!-- Sala de Estudo 02 (estrutura + móveis) — piso/teto contínuos também saem daqui -->
+  <a-entity sala-estrutura></a-entity>
+  <a-entity moveis></a-entity>
+
+  <!-- Sala de Estudo 01 (à esquerda, divide o vidro fosco com a Sala 02) -->
+  <a-entity sala-01></a-entity>
+
+  <!-- Salas de Estudo 03 e 04 (cópias da 02, à direita, com 4 cadeiras) -->
+  <a-entity salas-copia></a-entity>
+
+  <!-- Área externa: corredor + espaço coletivo (desligue em CONFIG.externo.mostrar) -->
+  <a-entity area-externa></a-entity>
+
+  <!-- Jogador: o "rig" anda; a câmera é a cabeça; os controles VR ficam no rig -->
+  <a-entity id="rig" jogador>
+    <a-entity id="camera" camera position="0 1.6 0"
+              look-controls="pointerLockEnabled: true; magicWindowTrackingEnabled: false"></a-entity>
+    <a-entity meta-touch-controls="hand: left"></a-entity>
+    <a-entity meta-touch-controls="hand: right"></a-entity>
+  </a-entity>
+</a-scene>
+
+<script>
+/* =====================================================================
+   9) MODO VR e tela inicial
+   ===================================================================== */
+(function () {
+  const overlay = document.getElementById('overlay');
+  const btnVR = document.getElementById('btnVR');
+  const cena = document.querySelector('a-scene');
+
+  // Altura dos olhos no computador (no VR o headset informa a altura real)
+  document.getElementById('camera').setAttribute('position', { x: 0, y: CONFIG.jogador.alturaOlhos, z: 0 });
+
+  function entrar() {
+    overlay.style.display = 'none';
+    const canvas = cena.canvas;
+    if (canvas && canvas.requestPointerLock && !cena.is('vr-mode')) {
+      try { canvas.requestPointerLock(); } catch (e) {}
+    }
+  }
+  overlay.addEventListener('click', e => { if (e.target !== btnVR) entrar(); });
+
+  // Mostra o botão "Entrar em VR" só se o navegador suportar
+  if (navigator.xr && navigator.xr.isSessionSupported) {
+    navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (ok) btnVR.style.display = 'inline-block'; });
+  }
+  btnVR.addEventListener('click', e => {
+    e.stopPropagation();
+    overlay.style.display = 'none';
+    cena.enterVR();
+  });
+
+  // Ao soltar o mouse (Esc), mostra as instruções de novo
+  document.addEventListener('pointerlockchange', () => {
+    if (!document.pointerLockElement && !cena.is('vr-mode')) overlay.style.display = 'flex';
+  });
+  cena.addEventListener('enter-vr', () => { overlay.style.display = 'none'; });
+
+  // ---------- Joystick virtual (só em telas de toque) ----------
+  const joy = document.getElementById('joy'), pino = joy.querySelector('.pino');
+  const toque = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  if (toque) joy.style.display = 'block';
+  let idToque = null;
+  function mover(t) {
+    const r = joy.getBoundingClientRect(), raio = r.width / 2;
+    let dx = t.clientX - (r.left + raio), dy = t.clientY - (r.top + raio);
+    const d = Math.hypot(dx, dy), max = raio - 10;
+    if (d > max) { dx *= max / d; dy *= max / d; }
+    pino.style.transform = `translate(${dx}px, ${dy}px)`;
+    JOY_TOQUE.x = dx / max; JOY_TOQUE.y = dy / max; JOY_TOQUE.ativo = true;
+  }
+  function soltar() {
+    idToque = null; JOY_TOQUE.ativo = false; JOY_TOQUE.x = JOY_TOQUE.y = 0;
+    pino.style.transform = '';
+  }
+  joy.addEventListener('touchstart', e => { e.preventDefault(); idToque = e.changedTouches[0].identifier; mover(e.changedTouches[0]); }, { passive: false });
+  joy.addEventListener('touchmove', e => {
+    e.preventDefault();
+    for (const t of e.changedTouches) if (t.identifier === idToque) mover(t);
+  }, { passive: false });
+  joy.addEventListener('touchend', e => { for (const t of e.changedTouches) if (t.identifier === idToque) soltar(); });
+  joy.addEventListener('touchcancel', soltar);
+  cena.addEventListener('enter-vr', () => { joy.style.display = 'none'; });
+  cena.addEventListener('exit-vr', () => { if (toque) joy.style.display = 'block'; });
+})();
+</script>
+</body>
+</html>
