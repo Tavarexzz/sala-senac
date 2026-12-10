@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sala de estudos – Protótipo 2</title>
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.6.0/dist/aframe.min.js"></script>
+<style>
+  #hint {
+    position: fixed; left: 12px; bottom: 12px; z-index: 10;
+    font: 13px/1.4 system-ui, sans-serif; color: #fff;
+    background: rgba(0,0,0,.55); padding: 8px 12px; border-radius: 6px;
+    pointer-events: none;
+  }
+</style>
+
+<script>
+/* ============================================================
+   CONFIGURAÇÃO — 1 unidade = 1 metro
+   ============================================================ */
+const SENAC_BLUE = '#004A8D', SENAC_ORANGE = '#F7941D';
+
+const CONFIG = {
+  room: { width: 2.5, length: 3.5, height: 2.7 },       // X, Z, Y
+  colors: {
+    floor: '#8a8d91',      // cinza
+    ceiling: '#f5f5f5',    // branco
+    glass: '#cfe9f5',
+    glassOpacity: 0.15,
+    frame: '#4a4d52',      // perfis de alumínio escuro
+    outsideFloor: '#c4c8cc',
+    sky: '#dfeaf2'
+  },
+  frame: { enabled: true, thickness: 0.06 },             // perfis nos cantos, topo e base
+  player: { eyeHeight: 1.6, radius: 0.25, speed: 1.5, snapAngle: 30, deadzone: 0.2 },
+
+  // Pessoas passando do lado de fora.
+  // axis: 'x' = anda paralelo à largura | 'z' = anda paralelo ao comprimento
+  // fixed: posição no outro eixo | from/to: trajeto | phase: 0..1 posição inicial
+  walkers: [
+    { axis: 'x', fixed: -3.1, from: -7, to: 7, speed: 1.0, phase: 0.1, shirt: SENAC_BLUE,   height: 1.75 },
+    { axis: 'x', fixed: -3.4, from: -7, to: 7, speed: 1.3, phase: 0.7, shirt: SENAC_ORANGE, height: 1.68 },
+    { axis: 'x', fixed:  3.1, from: -7, to: 7, speed: 0.9, phase: 0.4, shirt: SENAC_ORANGE, height: 1.80 },
+    { axis: 'x', fixed:  3.5, from: -7, to: 7, speed: 1.2, phase: 0.9, shirt: SENAC_BLUE,   height: 1.62 },
+    { axis: 'z', fixed: -2.6, from: -8, to: 8, speed: 1.1, phase: 0.3, shirt: SENAC_BLUE,   height: 1.72 },
+    { axis: 'z', fixed: -2.9, from: -8, to: 8, speed: 1.4, phase: 0.8, shirt: SENAC_ORANGE, height: 1.66 },
+    { axis: 'z', fixed:  2.6, from: -8, to: 8, speed: 1.0, phase: 0.6, shirt: SENAC_ORANGE, height: 1.78 },
+    { axis: 'z', fixed:  3.0, from: -8, to: 8, speed: 1.2, phase: 0.2, shirt: SENAC_BLUE,   height: 1.70 }
+  ]
+};
+
+/* ============================================================
+   SALA — piso cinza, teto branco, 4 paredes de vidro
+   ============================================================ */
+AFRAME.registerComponent('room', {
+  init() {
+    const { width: W, length: L, height: H } = CONFIG.room;
+    const C = CONFIG.colors;
+    const solid = c => `color: ${c}; roughness: 1; metalness: 0`;
+    const glass = `color: ${C.glass}; opacity: ${C.glassOpacity}; transparent: true; side: double; roughness: 0.1; metalness: 0`;
+    const faces = [
+      [W, L, [0, 0, 0],       [-90, 0, 0], solid(C.floor)],     // piso
+      [W, L, [0, H, 0],       [90, 0, 0],  solid(C.ceiling)],   // teto
+      [W, H, [0, H/2, -L/2],  [0, 0, 0],   glass],              // parede norte
+      [W, H, [0, H/2,  L/2],  [0, 180, 0], glass],              // parede sul
+      [L, H, [-W/2, H/2, 0],  [0, 90, 0],  glass],              // parede oeste
+      [L, H, [ W/2, H/2, 0],  [0, -90, 0], glass]               // parede leste
+    ];
+    for (const [w, h, p, r, m] of faces) this.add('a-plane', { width: w, height: h, position: p.join(' '), rotation: r.join(' '), material: m });
+
+    // Piso externo (corredor/área ao redor)
+    this.add('a-plane', { width: 60, height: 60, position: '0 -0.002 0', rotation: '-90 0 0', material: solid(C.outsideFloor) });
+
+    if (CONFIG.frame.enabled) {
+      const t = CONFIG.frame.thickness, m = solid(C.frame);
+      const box = (w, h, d, x, y, z) => this.add('a-box', { width: w, height: h, depth: d, position: `${x} ${y} ${z}`, material: m });
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(t, H, t, sx * W/2, H/2, sz * L/2);   // pilares
+      for (const y of [t/2, H - t/2]) {                                                            // base e topo
+        for (const sz of [-1, 1]) box(W, t, t, 0, y, sz * L/2);
+        for (const sx of [-1, 1]) box(t, t, L, sx * W/2, y, 0);
+      }
+    }
+  },
+  add(tag, attrs) {
+    const e = document.createElement(tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    this.el.appendChild(e);
+  }
+});
+
+/* ============================================================
+   PESSOAS — silhuetas simples (low-poly) caminhando em linha reta
+   ============================================================ */
+const _geo = {}, _mat = {};
+function geo(k, f) { return _geo[k] || (_geo[k] = f()); }
+function mat(c)    { return _mat[c] || (_mat[c] = new THREE.MeshBasicMaterial({ color: c })); }
+
+AFRAME.registerComponent('walker', {
+  schema: {
+    axis: { default: 'x' }, fixed: { default: 0 }, from: { default: -5 }, to: { default: 5 },
+    speed: { default: 1 }, phase: { default: 0 }, shirt: { default: SENAC_BLUE }, height: { default: 1.75 }
+  },
+  init() {
+    const d = this.data;
+    const g = new THREE.Group();
+    const leg = geo('leg', () => { const q = new THREE.CylinderGeometry(0.07, 0.06, 0.82, 6); q.translate(0, -0.41, 0); return q; });
+    const arm = geo('arm', () => { const q = new THREE.CylinderGeometry(0.045, 0.04, 0.6, 6); q.translate(0, -0.3, 0); return q; });
+    const torso = geo('torso', () => new THREE.CylinderGeometry(0.18, 0.15, 0.6, 8));
+    const head = geo('head', () => new THREE.SphereGeometry(0.11, 8, 6));
+
+    const mk = (geometry, color, x, y) => { const m = new THREE.Mesh(geometry, mat(color)); m.position.set(x, y, 0); g.add(m); return m; };
+    this.legL = mk(leg, '#26282c', -0.09, 0.84);
+    this.legR = mk(leg, '#26282c',  0.09, 0.84);
+    mk(torso, d.shirt, 0, 1.14);
+    this.armL = mk(arm, d.shirt, -0.24, 1.40);
+    this.armR = mk(arm, d.shirt,  0.24, 1.40);
+    mk(head, '#35373b', 0, 1.56);
+
+    g.scale.setScalar(d.height / 1.75);
+    this.el.setObject3D('mesh', g);
+    this.s = d.from + (d.to - d.from) * d.phase;
+    this.dir = 1;
+    this.t = Math.random() * 6;
+  },
+  tick(time, delta) {
+    const d = this.data, dt = Math.min(delta, 100) / 1000;
+    this.s += this.dir * d.speed * dt;
+    if (this.s > d.to)   { this.s = d.to;   this.dir = -1; }
+    if (this.s < d.from) { this.s = d.from; this.dir = 1; }
+    const p = this.el.object3D.position, r = this.el.object3D.rotation;
+    if (d.axis === 'x') { p.set(this.s, 0, d.fixed); r.y = this.dir > 0 ?  Math.PI / 2 : -Math.PI / 2; }
+    else                { p.set(d.fixed, 0, this.s); r.y = this.dir > 0 ? 0 : Math.PI; }
+    this.t += dt * d.speed * 5;
+    const sw = Math.sin(this.t) * 0.5;
+    this.legL.rotation.x =  sw;  this.legR.rotation.x = -sw;
+    this.armL.rotation.x = -sw * 0.8; this.armR.rotation.x = sw * 0.8;
+  }
+});
+
+/* ============================================================
+   MOVIMENTO + COLISÃO (teclado e controles VR padrão)
+   ============================================================ */
+AFRAME.registerComponent('locomotion', {
+  init() {
+    this.keys = {};
+    this.head = document.getElementById('head').object3D;
+    this.dir = new THREE.Vector3(); this.p = new THREE.Vector3(); this.p2 = new THREE.Vector3();
+    this.snapReady = true;
+    addEventListener('keydown', e => { this.keys[e.code] = true; });
+    addEventListener('keyup',   e => { this.keys[e.code] = false; });
+    addEventListener('blur',    () => { this.keys = {}; });
+  },
+  tick(time, delta) {
+    const dt = Math.min(delta, 100) / 1000, rig = this.el.object3D, k = this.keys, P = CONFIG.player;
+    let mx = 0, mz = 0;
+    if (k.KeyW || k.ArrowUp)    mz += 1;
+    if (k.KeyS || k.ArrowDown)  mz -= 1;
+    if (k.KeyD || k.ArrowRight) mx += 1;
+    if (k.KeyA || k.ArrowLeft)  mx -= 1;
+    const len = Math.hypot(mx, mz);
+    if (len > 1) { mx /= len; mz /= len; }
+
+    const renderer = this.el.sceneEl.renderer;
+    if (renderer.xr.isPresenting) {
+      const session = renderer.xr.getSession();
+      for (const src of (session ? session.inputSources : [])) {
+        const a = src.gamepad && src.gamepad.axes;
+        if (!a) continue;
+        const x = a[2] || 0, y = a[3] || 0;
+        if (src.handedness === 'left') {
+          if (Math.abs(x) > P.deadzone) mx += x;
+          if (Math.abs(y) > P.deadzone) mz -= y;
+        } else if (src.handedness === 'right') {
+          if (Math.abs(x) < 0.3) this.snapReady = true;
+          else if (this.snapReady) { this.snapReady = false; this.snapTurn(x > 0 ? -P.snapAngle : P.snapAngle); }
+        }
+      }
+    }
+    if (mx || mz) {
+      this.head.getWorldDirection(this.dir);
+      let fx = -this.dir.x, fz = -this.dir.z;
+      const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+      const step = P.speed * dt;
+      rig.position.x += (fx * mz - fz * mx) * step;
+      rig.position.z += (fz * mz + fx * mx) * step;
+    }
+    this.collide();
+  },
+  snapTurn(deg) {
+    const rig = this.el.object3D;
+    rig.updateMatrixWorld(true); this.head.getWorldPosition(this.p);
+    rig.rotation.y += THREE.MathUtils.degToRad(deg);
+    rig.updateMatrixWorld(true); this.head.getWorldPosition(this.p2);
+    rig.position.x += this.p.x - this.p2.x; rig.position.z += this.p.z - this.p2.z;
+  },
+  collide() {
+    const rig = this.el.object3D;
+    const hx = CONFIG.room.width / 2 - CONFIG.player.radius, hz = CONFIG.room.length / 2 - CONFIG.player.radius;
+    rig.updateMatrixWorld(true); this.head.getWorldPosition(this.p);
+    rig.position.x += THREE.MathUtils.clamp(this.p.x, -hx, hx) - this.p.x;
+    rig.position.z += THREE.MathUtils.clamp(this.p.z, -hz, hz) - this.p.z;
+  }
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  const scene = document.querySelector('a-scene'), hint = document.getElementById('hint');
+  scene.setAttribute('background', 'color: ' + CONFIG.colors.sky);
+  scene.setAttribute('fog', `type: linear; color: ${CONFIG.colors.sky}; near: 8; far: 30`);
+  document.getElementById('head').setAttribute('position', `0 ${CONFIG.player.eyeHeight} 0`);
+  // cria os pedestres a partir do CONFIG
+  CONFIG.walkers.forEach(w => {
+    const e = document.createElement('a-entity');
+    e.setAttribute('walker', w);
+    scene.appendChild(e);
+  });
+  scene.addEventListener('enter-vr', () => hint.style.display = 'none');
+  scene.addEventListener('exit-vr',  () => hint.style.display = '');
+});
+</script>
+</head>
+
+<body>
+<div id="hint">Clique na cena para capturar o mouse · WASD: mover · Mouse: olhar · Esc: soltar o mouse</div>
+
+<a-scene
+  webxr="optionalFeatures: local-floor, bounded-floor"
+  renderer="antialias: true; powerPreference: high-performance; foveationLevel: 1"
+  device-orientation-permission-ui="enabled: false">
+
+  <a-entity room></a-entity>
+
+  <a-entity light="type: ambient; color: #ffffff; intensity: 0.85"></a-entity>
+  <a-entity light="type: directional; color: #ffffff; intensity: 0.5" position="1.5 3 1"></a-entity>
+
+  <a-entity id="rig" position="0 0 0" locomotion>
+    <a-entity id="head" camera look-controls="pointerLockEnabled: true" position="0 1.6 0"></a-entity>
+  </a-entity>
+</a-scene>
+</body>
+</html>
